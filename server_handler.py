@@ -1,4 +1,5 @@
 import db_queries
+import json
 
 
 def _error(message):
@@ -88,15 +89,66 @@ def handle_file_info_request(request):
         "peers": [
             {
                 "peer_id": p["peer_id"],
-                "ip": p["peer_ip"],
-                "port": p["peer_port"],
                 "bandwidth": p["peer_bandwidth"],
             }
             for p in holders
         ],
     }
 
+def handle_allocate_chunk_request(request):
+    """ 
+    Get's file, few chunks assigned to few different peers.
+    Assign's different middleman to each sender peer.
+    Send's to each peer what file, the part of the file he needs to send, and the destination (which will be the first middleman)
+    """
+    file_name = request.get("file_name")
+    file_hash = request.get("file_hash")
+    allocations = request.get("allocations", [])
 
+    if not isinstance(file_name, str) or not file_name :
+        return {"status": "ERROR", "message": "Missing or invalid file_name"}
+    if not isinstance(file_hash, str) or not file_hash:
+        return {"status" : "ERROR", "message" : "Missing or invaild file_hash"}
+    if not isinstance(allocations, list) or not allocations:
+        return {"status": "ERROR", "message": "Allocations must be a non-empty list"}  
+    file_row = db_queries.get_file_by_hash(file_hash)
+    if not file_row:
+        return {"status": "ERROR", "message": "File not found"}
+    EXAMPLE_available_middleman_ips = [
+        "192.168.10.5", 
+        "10.0.0.15", 
+        "172.16.25.8", 
+        "203.0.113.42", 
+        "198.51.100.19"
+    ]
+    EXAMPLE_port = 9001
+    for index, alloc in enumerate(allocations):
+        peer_id = alloc.get("peer_id")
+        start_byte = alloc.get("start_byte")
+        end_byte = alloc.get("end_byte")
+
+        if peer_id is None or start_byte is None or end_byte is None:
+            continue
+        chosen_middleman_ip = EXAMPLE_available_middleman_ips[index]
+
+        source_task_request = {
+            "action" : "SEND_CHUNK",
+            "file_hash" : file_hash,
+            "start_byte" : start_byte,
+            "end_byte" : end_byte,
+            "destination_ip": chosen_middleman_ip, #the first middleman ip
+            "destination_port" : EXAMPLE_port #for example only!!!
+        }
+        # Will be replaced with the send function.
+        print (f"Assigning Peer {peer_id} to send bytes {start_byte}-{end_byte} from {file_name} through the first Middleman {chosen_middleman_ip}:{EXAMPLE_port}")
+
+    return {
+        "status": "SUCCESS", 
+        "message": "Allocations successfully dispatched to source peers"
+    }
+
+
+        
 def handle_request(request):
     """
     Routes a request dict to the right handler by its "action" field.
@@ -106,6 +158,8 @@ def handle_request(request):
         return handle_connect_request(request)
     if action == "FILE_INFO":
         return handle_file_info_request(request)
+    if action == "ALLOCATE_CHUNKS":
+        return handle_allocate_chunk_request(request)
     return _error("Unknown action")
 
 
@@ -114,9 +168,6 @@ def handle_request(request):
 if __name__ == "__main__":
     import os
 
-    if os.path.exists(db_queries.DB_PATH):
-        os.remove(db_queries.DB_PATH)
-    db_queries.init_db()
 
     file_a = {"file_name": "project_demo.txt", "file_size": 10, "file_hash": "abc123"}
 
@@ -142,7 +193,19 @@ if __name__ == "__main__":
     print("6. file info, unknown file:")
     print(handle_request({"action": "FILE_INFO", "file_name": "nope.txt"}))
 
-    print("7. bad connect requests:")
+    print("7. allocate chunks request (distributing file chunks to sources):")
+    print(handle_request({
+        "action": "ALLOCATE_CHUNKS",
+        "file_name": "project_demo.txt",
+        "file_hash": "abc123",
+        "allocations": [
+            {"peer_id": 1, "start_byte": 0, "end_byte": 5},
+            {"peer_id": 2, "start_byte": 6, "end_byte": 9},
+            {"peer_id" : 3, "start_byte" : 10, "end_byte" : 12}
+        ]
+    }))
+
+    print("8. bad connect requests:")
     print(handle_request({"action": "CONNECT", "peer_ip": "10.0.0.9", "peer_port": "abc",
                           "peer_bandwidth": 10}))
     print(handle_request({"action": "CONNECT", "peer_ip": "10.0.0.9", "peer_port": 8009,

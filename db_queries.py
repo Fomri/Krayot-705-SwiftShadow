@@ -1,8 +1,8 @@
 import sqlite3
 import os
 
-DB_PATH = os.path.join(os.path.dirname(__file__), "parallelpulse.db")
-SCHEMA_PATH = os.path.join(os.path.dirname(__file__), "schema.sql")
+DB_PATH = os.path.join(os.path.dirname(__file__), "SwiftShadow-Server.db")
+SCHEMA_PATH = os.path.join(os.path.dirname(__file__), "SwiftShadow-Server.db")
 
 
 def get_connection():
@@ -109,6 +109,17 @@ def get_file_by_name(file_name):
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute("SELECT * FROM Files WHERE file_name = ?", (file_name,))
+    row = cursor.fetchone()
+    conn.close()
+    return dict(row) if row else None
+
+def get_file_by_hash(file_hash):
+    """
+    Returns a file's row (as a dict) by hash, or None if it doesn't exist.
+    """
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM Files WHERE file_hash = ?", (file_hash,))
     row = cursor.fetchone()
     conn.close()
     return dict(row) if row else None
