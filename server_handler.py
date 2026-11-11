@@ -1,5 +1,4 @@
 import db_queries
-import json
 
 
 def _error(message):
@@ -97,50 +96,61 @@ def handle_file_info_request(request):
 
 def handle_allocate_chunk_request(request):
     """ 
-    Get's file, few chunks assigned to few different peers.
-    Assign's different middleman to each sender peer.
-    Send's to each peer what file, the part of the file he needs to send, and the destination (which will be the first middleman)
+    Gets file, few chunks assigned to few different peers.
+    Assigns different middlemen to each sender peer.
+    Sends to each peer what file, the part of the file he needs to send, and the destination (which will be the first middleman)
     """
     file_name = request.get("file_name")
     file_hash = request.get("file_hash")
     allocations = request.get("allocations", [])
 
-    if not isinstance(file_name, str) or not file_name :
+    if not isinstance(file_name, str) or not file_name:
         return {"status": "ERROR", "message": "Missing or invalid file_name"}
     if not isinstance(file_hash, str) or not file_hash:
-        return {"status" : "ERROR", "message" : "Missing or invaild file_hash"}
+        return {"status" : "ERROR", "message" : "Missing or invalid file_hash"}
     if not isinstance(allocations, list) or not allocations:
         return {"status": "ERROR", "message": "Allocations must be a non-empty list"}  
     file_row = db_queries.get_file_by_hash(file_hash)
     if not file_row:
         return {"status": "ERROR", "message": "File not found"}
-    EXAMPLE_available_middleman_ips = [
-        "192.168.10.5", 
-        "10.0.0.15", 
-        "172.16.25.8", 
-        "203.0.113.42", 
-        "198.51.100.19"
-    ]
-    EXAMPLE_port = 9001
-    for index, alloc in enumerate(allocations):
+    EXAMPLE_available_middlemen_ips = {
+        "192.168.10.5": 9001, 
+        "10.0.0.15": 9002, 
+        "172.16.25.8": 9003, 
+        "203.0.113.42": 9004, 
+        "198.51.100.19": 9005
+    }
+    middlemen = list(EXAMPLE_available_middlemen_ips.items())
+    if len(allocations) > len(middlemen):
+        return _error("Not enough middlemen for this many allocations")
+
+    holder_ids = {p["peer_id"] for p in db_queries.get_peers_holding_file(file_row["file_id"])}
+    for alloc in allocations:
+        if not isinstance(alloc, dict):
+            return _error("Each allocation must be an object")
         peer_id = alloc.get("peer_id")
         start_byte = alloc.get("start_byte")
         end_byte = alloc.get("end_byte")
+        if not _is_int(peer_id) or not _is_int(start_byte) or not _is_int(end_byte):
+            return _error("Each allocation needs integer peer_id, start_byte and end_byte")
+        if peer_id not in holder_ids:
+            return _error(f"Peer {peer_id} does not hold this file")
+        if not (0 <= start_byte <= end_byte < file_row["file_size"]):
+            return _error(f"Invalid byte range {start_byte}-{end_byte}")
 
-        if peer_id is None or start_byte is None or end_byte is None:
-            continue
-        chosen_middleman_ip = EXAMPLE_available_middleman_ips[index]
+    for index, alloc in enumerate(allocations):
+        chosen_middleman_ip, chosen_middleman_port = middlemen[index]
 
         source_task_request = {
             "action" : "SEND_CHUNK",
             "file_hash" : file_hash,
-            "start_byte" : start_byte,
-            "end_byte" : end_byte,
-            "destination_ip": chosen_middleman_ip, #the first middleman ip
-            "destination_port" : EXAMPLE_port #for example only!!!
+            "start_byte" : alloc["start_byte"],
+            "end_byte" : alloc["end_byte"],
+            "destination_ip": chosen_middleman_ip, # the first middleman ip
+            "destination_port" : chosen_middleman_port #for example only!!!
         }
         # Will be replaced with the send function.
-        print (f"Assigning Peer {peer_id} to send bytes {start_byte}-{end_byte} from {file_name} through the first Middleman {chosen_middleman_ip}:{EXAMPLE_port}")
+        print (f"Assigning Peer {alloc['peer_id']} to send bytes {alloc['start_byte']}-{alloc['end_byte']} from {file_name} through the first Middleman {chosen_middleman_ip}:{chosen_middleman_port}")
 
     return {
         "status": "SUCCESS", 
@@ -166,9 +176,6 @@ def handle_request(request):
 # quick self test
 
 if __name__ == "__main__":
-    import os
-
-
     file_a = {"file_name": "project_demo.txt", "file_size": 10, "file_hash": "abc123"}
 
     print("1. holder connects with a file:")
@@ -201,7 +208,7 @@ if __name__ == "__main__":
         "allocations": [
             {"peer_id": 1, "start_byte": 0, "end_byte": 5},
             {"peer_id": 2, "start_byte": 6, "end_byte": 9},
-            {"peer_id" : 3, "start_byte" : 10, "end_byte" : 12}
+            {"peer_id": 3, "start_byte": 10, "end_byte": 12}
         ]
     }))
 

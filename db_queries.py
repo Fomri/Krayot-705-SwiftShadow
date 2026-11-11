@@ -2,7 +2,6 @@ import sqlite3
 import os
 
 DB_PATH = os.path.join(os.path.dirname(__file__), "SwiftShadow-Server.db")
-SCHEMA_PATH = os.path.join(os.path.dirname(__file__), "SwiftShadow-Server.db")
 
 
 def get_connection():
@@ -13,19 +12,6 @@ def get_connection():
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     return conn
-
-
-def init_db():
-    """
-    Creates the tables if they don't exist yet, using schema.sql.
-    Only needed for local testing - in the real system the tables
-    already exist.
-    """
-    conn = get_connection()
-    with open(SCHEMA_PATH, "r") as f:
-        conn.executescript(f.read())
-    conn.commit()
-    conn.close()
 
 
 # Peers
@@ -112,6 +98,7 @@ def get_file_by_name(file_name):
     row = cursor.fetchone()
     conn.close()
     return dict(row) if row else None
+
 
 def get_file_by_hash(file_hash):
     """
