@@ -12,6 +12,6 @@ We Will use ***Python*** for make the **Virtual Entities** that will be treated 
 They will can forward UDP Packets between each other using the **Virtual Network**.
 
 ## Image:
-![Example Image](/images/Middlemen_Network.jpg "This is a image example of the network.")
+![Example Image](/Examples/images/Middlemen_Network.jpg "This is a image example of the network.")
 **Linux Bridge will be used from [WSL](#wsl-windows-subsystem-for-linux--) and not from a full Linux system (not from any Virtual Machine or laptop with Ubuntu os or any Linux operating system).**
 
