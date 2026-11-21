@@ -111,7 +111,7 @@ def get_file_by_hash(file_hash):
     conn.close()
     return dict(row) if row else None
 
-
+#test
 def get_all_files():
     """
     Returns a list of all files (as dicts).
