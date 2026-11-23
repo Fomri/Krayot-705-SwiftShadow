@@ -53,16 +53,34 @@ def handle_connect_request(request):
 
     already_held = {row["file_id"] for row in db_queries.get_files_held_by_peer(peer_id)}
 
+    used_names = []
+
     for f in files:
-        known = db_queries.get_file_by_name(f["file_name"])
-        if known:
-            file_id = known["file_id"]
+        name, size, file_hash = f["file_name"], f["file_size"], f["file_hash"]
+        known_hash = db_queries.get_file_by_hash(file_hash)
+
+        if known_hash and name == known_hash["file_name"]:
+            file_id = known_hash["id"]
+        elif db_queries.get_file_by_name(name):
+            used_names.append(name)
+            continue
         else:
-            file_id = db_queries.add_file(f["file_name"], f["file_size"], f["file_hash"])
+            file_id = db_queries.add_file(name, size, file_hash)
+
         if file_id not in already_held:
             db_queries.link_peer_to_file(peer_id, file_id)
             already_held.add(file_id)
-
+    if used_names:
+        """
+        This response means the user logged in/up successfully,
+        but one or more of the names of his files are already exists in the system,
+        signing operation went successfully, but some of the files dont uploaded to the system
+        and the user need's to change to each failured file it's name and it will upload (hopefully sucessfully,
+        based on his choice of name) at the next time he will log into the system.
+        """
+        return{
+            "status": "PARTIAL", "peer_id": peer_id, "failures_count": len(used_names), "failures" : used_names
+        }
     return {"status": "SUCCESS", "peer_id": peer_id}
 
 
@@ -70,11 +88,11 @@ def handle_file_info_request(request):
     """
     Returns the file's size and hash, and the peers that hold it.
     """
-    file_name = request.get("file_name")
-    if not isinstance(file_name, str) or not file_name:
-        return _error("Missing or invalid file_name")
+    file_id = request.get("file_id")
+    if not isinstance(file_id, int) or not file_id:
+        return _error("Missing or invalid file_id")
 
-    file_row = db_queries.get_file_by_name(file_name)
+    file_row = db_queries.get_file_by_id(file_id)
     if not file_row:
         return _error("File not found")
 
@@ -83,6 +101,7 @@ def handle_file_info_request(request):
     return {
         "status": "SUCCESS",
         "file_name": file_row["file_name"],
+        "file_id": file_row["file_id"],
         "file_size": file_row["file_size"],
         "file_hash": file_row["file_hash"],
         "peers": [
@@ -100,17 +119,14 @@ def handle_allocate_chunk_request(request):
     Assigns different middlemen to each sender peer.
     Sends to each peer what file, the part of the file he needs to send, and the destination (which will be the first middleman)
     """
-    file_name = request.get("file_name")
-    file_hash = request.get("file_hash")
+    file_id = request.get("file_id")
     allocations = request.get("allocations", [])
 
-    if not isinstance(file_name, str) or not file_name:
-        return {"status": "ERROR", "message": "Missing or invalid file_name"}
-    if not isinstance(file_hash, str) or not file_hash:
+    if not isinstance(file_id, int) or not file_id:
         return {"status" : "ERROR", "message" : "Missing or invalid file_hash"}
     if not isinstance(allocations, list) or not allocations:
         return {"status": "ERROR", "message": "Allocations must be a non-empty list"}  
-    file_row = db_queries.get_file_by_hash(file_hash)
+    file_row = db_queries.get_file_by_id(file_id)
     if not file_row:
         return {"status": "ERROR", "message": "File not found"}
     EXAMPLE_available_middlemen_ips = {
@@ -143,14 +159,14 @@ def handle_allocate_chunk_request(request):
 
         source_task_request = {
             "action" : "SEND_CHUNK",
-            "file_hash" : file_hash,
+            "file_hash" : file_id,
             "start_byte" : alloc["start_byte"],
             "end_byte" : alloc["end_byte"],
             "destination_ip": chosen_middleman_ip, # the first middleman ip
             "destination_port" : chosen_middleman_port #for example only!!!
         }
         # Will be replaced with the send function.
-        print (f"Assigning Peer {alloc['peer_id']} to send bytes {alloc['start_byte']}-{alloc['end_byte']} from {file_name} through the first Middleman {chosen_middleman_ip}:{chosen_middleman_port}")
+        print (f"Assigning Peer {alloc['peer_id']} to send bytes {alloc['start_byte']}-{alloc['end_byte']} from file {file_id}: {file_row["file_name"]} through the first Middleman {chosen_middleman_ip}:{chosen_middleman_port}")
 
     return {
         "status": "SUCCESS", 

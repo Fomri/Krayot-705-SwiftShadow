@@ -111,6 +111,17 @@ def get_file_by_hash(file_hash):
     conn.close()
     return dict(row) if row else None
 
+def get_file_by_id(file_id):
+    """
+    Returns a file's row (as a dict) by hash, or None if it doesn't exist.
+    """
+    conn = get_connection()
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM Files WHERE file_id = ?", (file_id,))
+    row = cursor.fetchone()
+    conn.close()
+    return dict(row) if row else None
+
 def get_all_files():
     """
     Returns a list of all files (as dicts).
