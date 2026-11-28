@@ -13,12 +13,11 @@ def handle_connect_request(request):
     """
     Registers a peer in the database.
     If a peer with the same ip+port already exists, it is treated as a
-    reconnect: its bandwidth is updated and the same peer_id is returned.
+    reconnect: the same peer_id is returned.
     Any files listed in the request are saved and linked to the peer.
     """
     peer_ip = request.get("peer_ip")
     peer_port = request.get("peer_port")
-    peer_bandwidth = request.get("peer_bandwidth")
     files = request.get("files", [])
 
     # validate input - it comes from the network, so it can't be trusted
@@ -26,8 +25,6 @@ def handle_connect_request(request):
         return _error("Missing or invalid peer_ip")
     if not _is_int(peer_port) or not (0 < peer_port < 65536):
         return _error("Missing or invalid peer_port")
-    if not _is_int(peer_bandwidth) or peer_bandwidth <= 0:
-        return _error("Missing or invalid peer_bandwidth")
     if not isinstance(files, list):
         return _error("files must be a list")
 
@@ -47,22 +44,39 @@ def handle_connect_request(request):
 
     if existing:
         peer_id = existing["peer_id"]
-        db_queries.update_peer_bandwidth(peer_id, peer_bandwidth)
     else:
-        peer_id = db_queries.add_peer(peer_ip, peer_port, peer_bandwidth)
+        peer_id = db_queries.add_peer(peer_ip, peer_port)
 
     already_held = {row["file_id"] for row in db_queries.get_files_held_by_peer(peer_id)}
 
+    used_names = []
+
     for f in files:
-        known = db_queries.get_file_by_name(f["file_name"])
-        if known:
-            file_id = known["file_id"]
+        name, size, file_hash = f["file_name"], f["file_size"], f["file_hash"]
+        known_hash = db_queries.get_file_by_hash(file_hash)
+
+        if known_hash and name == known_hash["file_name"]:
+            file_id = known_hash["file_id"]
+        elif db_queries.get_file_by_name(name):
+            used_names.append(name)
+            continue
         else:
-            file_id = db_queries.add_file(f["file_name"], f["file_size"], f["file_hash"])
+            file_id = db_queries.add_file(name, size, file_hash)
+
         if file_id not in already_held:
             db_queries.link_peer_to_file(peer_id, file_id)
             already_held.add(file_id)
-
+    if used_names:
+        """
+        This response means the user logged in/up successfully,
+        but one or more of the names of his files are already exists in the system,
+        signing operation went successfully, but some of the files dont uploaded to the system
+        and the user need's to change to each failured file it's name and it will upload (hopefully sucessfully,
+        based on his choice of name) at the next time he will log into the system.
+        """
+        return{
+            "status": "PARTIAL", "peer_id": peer_id, "failures_count": len(used_names), "failures" : used_names
+        }
     return {"status": "SUCCESS", "peer_id": peer_id}
 
 
@@ -70,11 +84,11 @@ def handle_file_info_request(request):
     """
     Returns the file's size and hash, and the peers that hold it.
     """
-    file_name = request.get("file_name")
-    if not isinstance(file_name, str) or not file_name:
-        return _error("Missing or invalid file_name")
+    file_id = request.get("file_id")
+    if not _is_int(file_id) or file_id<=0:
+        return _error("Missing or invalid file_id")
 
-    file_row = db_queries.get_file_by_name(file_name)
+    file_row = db_queries.get_file_by_id(file_id)
     if not file_row:
         return _error("File not found")
 
@@ -83,12 +97,12 @@ def handle_file_info_request(request):
     return {
         "status": "SUCCESS",
         "file_name": file_row["file_name"],
+        "file_id": file_row["file_id"],
         "file_size": file_row["file_size"],
         "file_hash": file_row["file_hash"],
         "peers": [
             {
                 "peer_id": p["peer_id"],
-                "bandwidth": p["peer_bandwidth"],
             }
             for p in holders
         ],
@@ -100,19 +114,16 @@ def handle_allocate_chunk_request(request):
     Assigns different middlemen to each sender peer.
     Sends to each peer what file, the part of the file he needs to send, and the destination (which will be the first middleman)
     """
-    file_name = request.get("file_name")
-    file_hash = request.get("file_hash")
+    file_id = request.get("file_id")
     allocations = request.get("allocations", [])
 
-    if not isinstance(file_name, str) or not file_name:
-        return {"status": "ERROR", "message": "Missing or invalid file_name"}
-    if not isinstance(file_hash, str) or not file_hash:
-        return {"status" : "ERROR", "message" : "Missing or invalid file_hash"}
+    if not _is_int(file_id) or file_id<=0:
+        return _error("Missing or invalid file_id")
     if not isinstance(allocations, list) or not allocations:
-        return {"status": "ERROR", "message": "Allocations must be a non-empty list"}  
-    file_row = db_queries.get_file_by_hash(file_hash)
+        return _error("Allocations must be a non-empty list")
+    file_row = db_queries.get_file_by_id(file_id)
     if not file_row:
-        return {"status": "ERROR", "message": "File not found"}
+        return _error("File not found")
     EXAMPLE_available_middlemen_ips = {
         "192.168.10.5": 9001, 
         "10.0.0.15": 9002, 
@@ -143,14 +154,14 @@ def handle_allocate_chunk_request(request):
 
         source_task_request = {
             "action" : "SEND_CHUNK",
-            "file_hash" : file_hash,
+            "file_id" : file_id,
             "start_byte" : alloc["start_byte"],
             "end_byte" : alloc["end_byte"],
             "destination_ip": chosen_middleman_ip, # the first middleman ip
             "destination_port" : chosen_middleman_port #for example only!!!
         }
         # Will be replaced with the send function.
-        print (f"Assigning Peer {alloc['peer_id']} to send bytes {alloc['start_byte']}-{alloc['end_byte']} from {file_name} through the first Middleman {chosen_middleman_ip}:{chosen_middleman_port}")
+        print (f"Assigning Peer {alloc['peer_id']} to send bytes {alloc['start_byte']}-{alloc['end_byte']} from file {file_id}: {file_row['file_name']} through the first Middleman {chosen_middleman_ip}:{chosen_middleman_port}")
 
     return {
         "status": "SUCCESS", 
@@ -177,46 +188,47 @@ def handle_request(request):
 
 if __name__ == "__main__":
     file_a = {"file_name": "project_demo.txt", "file_size": 10, "file_hash": "abc123"}
+    file_conflict_name = {"file_name": "project_demo.txt", "file_size": 25, "file_hash": "def456"}
+    file_new = {"file_name": "notes.txt", "file_size": 15, "file_hash": "ghi789"}
 
     print("1. holder connects with a file:")
     print(handle_request({"action": "CONNECT", "peer_ip": "10.0.0.1", "peer_port": 8001,
-                          "peer_bandwidth": 50, "files": [file_a]}))
+                          "files": [file_a]}))
 
     print("2. second holder, same file:")
     print(handle_request({"action": "CONNECT", "peer_ip": "10.0.0.2", "peer_port": 8002,
-                          "peer_bandwidth": 30, "files": [file_a]}))
+                          "files": [file_a]}))
 
     print("3. target connects with no files:")
-    print(handle_request({"action": "CONNECT", "peer_ip": "10.0.0.3", "peer_port": 8003,
-                          "peer_bandwidth": 20}))
+    print(handle_request({"action": "CONNECT", "peer_ip": "10.0.0.3", "peer_port": 8003}))
 
-    print("4. first holder reconnects (same id, bandwidth updated, no duplicates):")
+    print("4. first holder reconnects (same id, no duplicates):")
     print(handle_request({"action": "CONNECT", "peer_ip": "10.0.0.1", "peer_port": 8001,
-                          "peer_bandwidth": 55, "files": [file_a]}))
+                          "files": [file_a]}))
 
-    print("5. file info:")
-    print(handle_request({"action": "FILE_INFO", "file_name": "project_demo.txt"}))
+    print("5. partial connect (one file has already-used name, one is new):")
+    print(handle_request({"action": "CONNECT", "peer_ip": "10.0.0.4", "peer_port": 8004,
+                          "files": [file_conflict_name, file_new]}))
 
-    print("6. file info, unknown file:")
-    print(handle_request({"action": "FILE_INFO", "file_name": "nope.txt"}))
+    print("6. file info (existing file):")
+    print(handle_request({"action": "FILE_INFO", "file_id": 1}))
 
-    print("7. allocate chunks request (distributing file chunks to sources):")
+    print("7. file info, unknown file:")
+    print(handle_request({"action": "FILE_INFO", "file_id": 999}))
+
+    print("8. allocate chunks request (distributing file chunks to sources):")
     print(handle_request({
         "action": "ALLOCATE_CHUNKS",
-        "file_name": "project_demo.txt",
-        "file_hash": "abc123",
+        "file_id": 1,
         "allocations": [
             {"peer_id": 1, "start_byte": 0, "end_byte": 5},
             {"peer_id": 2, "start_byte": 6, "end_byte": 9},
-            {"peer_id": 3, "start_byte": 10, "end_byte": 12}
-        ]
+        ],
     }))
 
-    print("8. bad connect requests:")
-    print(handle_request({"action": "CONNECT", "peer_ip": "10.0.0.9", "peer_port": "abc",
-                          "peer_bandwidth": 10}))
-    print(handle_request({"action": "CONNECT", "peer_ip": "10.0.0.9", "peer_port": 8009,
-                          "peer_bandwidth": -5}))
+    print("9. bad requests:")
+    print(handle_request({"action": "CONNECT", "peer_ip": "10.0.0.9", "peer_port": "abc"}))
+    print(handle_request({"action": "CONNECT", "peer_ip": "10.0.0.9", "peer_port": 8009}))
     print(handle_request({"action": "FILE_INFO"}))
     print(handle_request({"action": "WHAT"}))
 
