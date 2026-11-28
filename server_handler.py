@@ -1,4 +1,5 @@
 import db_queries
+from chunk_protocol import CHUNK_SIZE
 
 
 def _error(message):
@@ -108,79 +109,86 @@ def handle_file_info_request(request):
         ],
     }
 
-def handle_allocate_chunk_request(request):
-    """ 
-    Gets file, few chunks assigned to few different peers.
-    Assigns different middlemen to each sender peer.
-    Sends to each peer what file, the part of the file he needs to send, and the destination (which will be the first middleman)
+def handle_chunk_request(request, forward=None, get_destination=None):
     """
-    file_id = request.get("file_id")
-    allocations = request.get("allocations", [])
+    The target asks for ONE piece (1 MB) of a file from ONE
+    source peer. The DA checks the request and forwards a SEND_CHUNK message to
+    that source peer.
 
-    if not _is_int(file_id) or file_id<=0:
+    request: {"action": "REQUEST_CHUNK", "peer_id": <target>, "file_id": ...,
+              "piece_id": ..., "source_peer_id": ...}
+    """
+    target_id = request.get("peer_id")
+    file_id = request.get("file_id")
+    piece_id = request.get("piece_id")
+    source_id = request.get("source_peer_id")
+
+    if not _is_int(target_id) or target_id <= 0:
+        return _error("Missing or invalid peer_id")
+    if not _is_int(file_id) or file_id <= 0:
         return _error("Missing or invalid file_id")
-    if not isinstance(allocations, list) or not allocations:
-        return _error("Allocations must be a non-empty list")
+    if not _is_int(piece_id) or piece_id < 0:
+        return _error("Missing or invalid piece_id")
+    if not _is_int(source_id) or source_id <= 0:
+        return _error("Missing or invalid source_peer_id")
+    if source_id == target_id:
+        return _error("A peer cannot request a chunk from itself")
+
+    if not db_queries.get_peer_by_id(target_id):
+        return _error("Unknown peer_id")
     file_row = db_queries.get_file_by_id(file_id)
     if not file_row:
         return _error("File not found")
-    EXAMPLE_available_middlemen_ips = {
-        "192.168.10.5": 9001, 
-        "10.0.0.15": 9002, 
-        "172.16.25.8": 9003, 
-        "203.0.113.42": 9004, 
-        "198.51.100.19": 9005
+    holder_ids = {p["peer_id"] for p in db_queries.get_peers_holding_file(file_id)}
+    if source_id not in holder_ids:
+        return _error(f"Peer {source_id} does not hold this file")
+
+    # the DA computes the byte range itself, so a peer cannot ask for anything else
+    start_byte = piece_id * CHUNK_SIZE
+    if start_byte >= file_row["file_size"]:
+        return _error("piece_id is beyond the end of the file")
+    end_byte = min(start_byte + CHUNK_SIZE, file_row["file_size"]) - 1
+
+    destination = get_destination(target_id) if get_destination else None
+    if get_destination and destination is None:
+        return _error("No destination for this chunk")
+
+    message = {
+        "action": "SEND_CHUNK",
+        "file_id": file_id,
+        "piece_id": piece_id,
+        "start_byte": start_byte,
+        "end_byte": end_byte,
     }
-    middlemen = list(EXAMPLE_available_middlemen_ips.items())
-    if len(allocations) > len(middlemen):
-        return _error("Not enough middlemen for this many allocations")
+    if destination is not None:
+        message["destination_ip"], message["destination_port"] = destination
+    # the message never contains the target's peer_id
 
-    holder_ids = {p["peer_id"] for p in db_queries.get_peers_holding_file(file_row["file_id"])}
-    for alloc in allocations:
-        if not isinstance(alloc, dict):
-            return _error("Each allocation must be an object")
-        peer_id = alloc.get("peer_id")
-        start_byte = alloc.get("start_byte")
-        end_byte = alloc.get("end_byte")
-        if not _is_int(peer_id) or not _is_int(start_byte) or not _is_int(end_byte):
-            return _error("Each allocation needs integer peer_id, start_byte and end_byte")
-        if peer_id not in holder_ids:
-            return _error(f"Peer {peer_id} does not hold this file")
-        if not (0 <= start_byte <= end_byte < file_row["file_size"]):
-            return _error(f"Invalid byte range {start_byte}-{end_byte}")
+    if forward is None:
+        return _error("No way to deliver the request to the source peer")
+    try:
+        delivered = forward(source_id, message)
+    except Exception as e:
+        return _error(f"Could not deliver the request to peer {source_id}: {e}")
+    if delivered is False:
+        return _error(f"Could not deliver the request to peer {source_id}")
 
-    for index, alloc in enumerate(allocations):
-        chosen_middleman_ip, chosen_middleman_port = middlemen[index]
-
-        source_task_request = {
-            "action" : "SEND_CHUNK",
-            "file_id" : file_id,
-            "start_byte" : alloc["start_byte"],
-            "end_byte" : alloc["end_byte"],
-            "destination_ip": chosen_middleman_ip, # the first middleman ip
-            "destination_port" : chosen_middleman_port #for example only!!!
-        }
-        # Will be replaced with the send function.
-        print (f"Assigning Peer {alloc['peer_id']} to send bytes {alloc['start_byte']}-{alloc['end_byte']} from file {file_id}: {file_row['file_name']} through the first Middleman {chosen_middleman_ip}:{chosen_middleman_port}")
-
-    return {
-        "status": "SUCCESS", 
-        "message": "Allocations successfully dispatched to source peers"
-    }
-
+    return {"status": "SUCCESS", "action": "CHUNK_REQUESTED",
+            "piece_id": piece_id, "source_peer_id": source_id}
 
         
-def handle_request(request):
+def handle_request(request, forward=None, get_destination=None):
     """
     Routes a request dict to the right handler by its "action" field.
+    forward / get_destination are only used by REQUEST_CHUNK (see handle_chunk_request).
     """
     action = request.get("action") if isinstance(request, dict) else None
     if action == "CONNECT":
         return handle_connect_request(request)
     if action == "FILE_INFO":
         return handle_file_info_request(request)
-    if action == "ALLOCATE_CHUNKS":
-        return handle_allocate_chunk_request(request)
+    if action == "REQUEST_CHUNK":
+        return handle_chunk_request(request, forward, get_destination)
     return _error("Unknown action")
 
 
@@ -218,13 +226,12 @@ if __name__ == "__main__":
 
     print("8. allocate chunks request (distributing file chunks to sources):")
     print(handle_request({
-        "action": "ALLOCATE_CHUNKS",
+        "action": "REQUEST_CHUNK",
+        "peer_id": 3,
         "file_id": 1,
-        "allocations": [
-            {"peer_id": 1, "start_byte": 0, "end_byte": 5},
-            {"peer_id": 2, "start_byte": 6, "end_byte": 9},
-        ],
-    }))
+        "piece_id": 0, "source_peer_id": 1},
+        forward=lambda peer_id, message: print(f"  (would send to peer {peer_id}: {message})"),
+        get_destination=lambda target_id: ("10.0.0.3", 8003)))
 
     print("9. bad requests:")
     print(handle_request({"action": "CONNECT", "peer_ip": "10.0.0.9", "peer_port": "abc"}))

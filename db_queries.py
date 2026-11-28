@@ -16,15 +16,15 @@ def get_connection():
 
 # Peers
 
-def add_peer(peer_ip, peer_port, peer_bandwidth):
+def add_peer(peer_ip, peer_port):
     """
     Inserts a new peer and returns its new peer_id.
     """
     conn = get_connection()
     cursor = conn.cursor()
     cursor.execute(
-        "INSERT INTO Peers (peer_ip, peer_port, peer_bandwidth) VALUES (?, ?, ?)",
-        (peer_ip, peer_port, peer_bandwidth)
+        "INSERT INTO Peers (peer_ip, peer_port) VALUES (?, ?)",
+        (peer_ip, peer_port)
     )
     conn.commit()
     new_id = cursor.lastrowid
@@ -54,20 +54,6 @@ def get_all_peers():
     rows = cursor.fetchall()
     conn.close()
     return [dict(row) for row in rows]
-
-
-def update_peer_bandwidth(peer_id, new_bandwidth):
-    """
-    Updates a peer's bandwidth (after a re-measurement).
-    """
-    conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute(
-        "UPDATE Peers SET peer_bandwidth = ? WHERE peer_id = ?",
-        (new_bandwidth, peer_id)
-    )
-    conn.commit()
-    conn.close()
 
 
 # Files
@@ -154,7 +140,7 @@ def get_peers_holding_file(file_id):
     """
     Returns all peers (as dicts) that currently hold the given file.
     Joins PeerFiles -> Peers so each result has the full peer info
-    (ip, port, bandwidth), not just the peer_id.
+    (ip, port), not just the peer_id.
     """
     conn = get_connection()
     cursor = conn.cursor()
@@ -230,38 +216,4 @@ def update_middleman_status(middleman_id, new_status):
     )
     conn.commit()
     conn.close()
-
-
-# BandwidthReports
-
-def add_bandwidth_report(reporter_peer_id, reported_peer_id, measured_bandwidth):
-    """
-    Records that reporter_peer_id measured reported_peer_id's bandwidth
-    as measured_bandwidth. Used for the trust-by-majority bandwidth
-    verification mechanism.
-    """
-    conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute(
-        "INSERT INTO BandwidthReports (reporter_peer_id, reported_peer_id, measured_bandwidth) "
-        "VALUES (?, ?, ?)",
-        (reporter_peer_id, reported_peer_id, measured_bandwidth)
-    )
-    conn.commit()
-    conn.close()
-
-
-def get_reports_for_peer(reported_peer_id):
-    """
-    Returns all bandwidth reports (as dicts) that other peers made about
-    the given peer.
-    """
-    conn = get_connection()
-    cursor = conn.cursor()
-    cursor.execute(
-        "SELECT * FROM BandwidthReports WHERE reported_peer_id = ?",
-        (reported_peer_id,)
-    )
-    rows = cursor.fetchall()
-    conn.close()
-    return [dict(row) for row in rows]
+    

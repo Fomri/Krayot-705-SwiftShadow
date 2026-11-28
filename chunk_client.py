@@ -1,0 +1,148 @@
+"""
+The TARGET side of the chunk download (the peer that wants the file).
+
+The receiver does not know IP addresses of the senders in any other way than
+"this socket belongs to peer_id X". The target's dict piece_id -> peer_id
+tells the DA whom to ask, and the piece_id inside the chunk tells us which
+request was answered.
+"""
+
+import json
+import socket
+import threading
+import time
+
+from chunk_protocol import ChunkAssembler
+
+MAX_PACKET_SIZE = 4096
+
+
+# target side: the request to the DA
+
+def build_chunk_request(peer_id, file_id, piece_id, source_peer_id):
+    """
+    The message the target sends to the DA:
+      peer_id - me (the target)
+      file_id - the file I download
+      piece_id - the request number = the number of the 1 MB piece
+      source_peer_id - the peer I ask to send this piece
+    """
+    return {
+        "action": "REQUEST_CHUNK",
+        "peer_id": peer_id,
+        "file_id": file_id,
+        "piece_id": piece_id,
+        "source_peer_id": source_peer_id,
+    }
+
+
+def request_chunk(sock, da_address, peer_id, file_id, piece_id, source_peer_id, timeout=3.0):
+    """
+    Sends the request to the DA over a UDP socket and waits for the DA's answer.
+    Returns the answer (dict), or None if no valid answer arrived in time.
+    Use a separate socket for the DA, not one of the sockets of ChunkReceiver.
+    """
+    message = build_chunk_request(peer_id, file_id, piece_id, source_peer_id)
+    try:
+        sock.sendto(json.dumps(message).encode(), da_address)
+    except OSError:
+        return None
+
+    deadline = time.monotonic() + timeout
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        sock.settimeout(remaining)
+        try:
+            data = sock.recv(MAX_PACKET_SIZE)
+        except (socket.timeout, OSError):
+            return None
+        try:
+            answer = json.loads(data.decode())
+        except (UnicodeDecodeError, ValueError):
+            continue
+        if isinstance(answer, dict):
+            return answer
+
+
+# parallel receiving
+
+class ChunkReceiver:
+    def __init__(self, on_chunk=None):
+        """
+        on_chunk(peer_id, piece_id, data) is called from the thread of the
+        socket that received the last fragment.
+        In the final Peer it will be the func that saves the chunks and asks
+        the same peer for the next one.
+        """
+        self._on_chunk = on_chunk
+        self._stop = threading.Event()
+        self._lock = threading.Lock()
+        self._threads = []
+        self.chunks = {} # piece_id -> bytes (completed chunks)
+        self.source_of = {} # piece_id -> peer_id that delivered it
+
+    def add_source(self, peer_id, sock, expected_address=None):
+        """
+        Starts receiving from one peer on 'sock'.
+        expected_address - (ip, port) of that peer: packets from anyone else are
+        ignored. The socket stays owned by the caller (the receiver never closes it).
+        """
+        try:
+            # a chunk arrives as ~900 packets in a burst, so ask for a big buffer
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 * 1024 * 1024)
+        except OSError:
+            pass
+        assembler = ChunkAssembler()
+        thread = threading.Thread(
+            target=self._listen, args=(peer_id, sock, expected_address, assembler), daemon=True)
+        self._threads.append(thread)
+        thread.start()
+
+    def _listen(self, peer_id, sock, expected_address, assembler):
+        while not self._stop.is_set():
+            sock.settimeout(0.2) # wake up often, to notice stop()
+            try:
+                packet, sender = sock.recvfrom(MAX_PACKET_SIZE)
+            except socket.timeout:
+                continue
+            except ConnectionResetError:
+                continue
+            except OSError:
+                return # the socket was closed
+            if expected_address is not None and sender != expected_address:
+                continue
+
+            done = assembler.add_packet(packet) # KEEPALIVE for example, returns None
+            if done is None:
+                continue
+            piece_id, data = done
+
+            with self._lock:
+                if piece_id in self.chunks:
+                    continue # a second copy of a finished piece
+                self.chunks[piece_id] = data
+                self.source_of[piece_id] = peer_id
+
+            if self._on_chunk is not None:
+                try:
+                    self._on_chunk(peer_id, piece_id, data)
+                except Exception as e: # a bug in the callback must not kill the thread
+                    print(f"on_chunk failed for piece {piece_id}: {e}")
+
+    def wait_for(self, piece_ids, timeout=30.0):
+        """True when all piece_ids arrived, False if the timeout ended first."""
+        wanted = set(piece_ids)
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            with self._lock:
+                if wanted <= self.chunks.keys(): # checking if "wanted"  are in "chunks"
+                    return True
+            time.sleep(0.01)
+        return False
+
+    def stop(self):
+        self._stop.set()
+        for thread in self._threads:
+            thread.join(timeout=1.0)
