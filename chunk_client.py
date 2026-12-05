@@ -35,6 +35,33 @@ def build_chunk_request(peer_id, file_id, piece_id, source_peer_id):
         "source_peer_id": source_peer_id,
     }
 
+def request_file_info(sock, da_address, file_id, timeout=3.0):
+    message = {
+        "action" : "FILE_INFO",
+        "file_id" : file_id
+    }
+
+    try:
+        sock.sendto(json.dumps(message).encode(), da_address)
+    except OSError:
+        return None
+
+    deadline = time.monotonic() + timeout
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        sock.settimeout(remaining)
+        try:
+            data = sock.recv(MAX_PACKET_SIZE)
+        except (socket.timeout, OSError):
+            return None
+        try:
+            answer = json.loads(data.decode())
+        except (UnicodeDecodeError, ValueError):
+            continue
+        if isinstance(answer, dict):
+            return answer
 
 def request_chunk(sock, da_address, peer_id, file_id, piece_id, source_peer_id, timeout=3.0):
     """
@@ -86,6 +113,18 @@ def assign_pieces_to_peer(piece_ids, peers, target_peer_id):
         piece_id: source_peer_ids[index % len(source_peer_ids)]
         for index, piece_id in enumerate(piece_ids)
     }
+
+def prepare_download(sock, da_address, file_id, target_peer_id):
+    file_info = request_file_info(sock, da_address, file_id)
+    if file_info is None:
+        raise TimeoutError("No vaild FILE_INFO response from the DA")
+    if file_info.get("status") != "SUCCESS":
+        raise RuntimeError(file_info.get("message", "FILE_INFO request filed"))
+    return assign_pieces_to_peer(
+        get_piece_ids(file_info["file_size"]),
+        file_info["peers"],
+        target_peer_id
+    )
 
 # parallel receiving
 
@@ -167,4 +206,49 @@ class ChunkReceiver:
         self._stop.set()
         for thread in self._threads:
             thread.join(timeout=1.0)
+
+
+DEBUG_TEST = False #Change it to True if you want to see debug tests.
+
+if DEBUG_TEST:
+    def print_test(name, actual, expected):
+        result = "PASS" if actual == expected else "FAIL"
+        print(f"{result}: {name} | expected={expected}, actual={actual}")
+
+    print_test("empty file", list(get_piece_ids(0)), [])
+    print_test("exactly one chunk", list(get_piece_ids(CHUNK_SIZE)), [0])
+    print_test("one byte over a chunk", list(get_piece_ids(CHUNK_SIZE + 1)), [0, 1])
+
+    peers = [{"peer_id": 10}, {"peer_id": 20}]
+    print_test(
+        "round-robin assignment",
+        assign_pieces_to_peer(range(5), peers, 99),
+        {0: 10, 1: 20, 2: 10, 3: 20, 4: 10},
+    )
+
+    peers_including_target = [
+        {"peer_id": 99},
+        {"peer_id": 10},
+        {"peer_id": 20},
+    ]
+    mapping = assign_pieces_to_peer(range(3), peers_including_target, 99)
+    print_test(
+        "target is never assigned as a source",
+        99 not in mapping.values(),
+        True,
+    )
+
+    try:
+        assign_pieces_to_peer([0], [{"peer_id": 99}], 99)
+    except ValueError:
+        print("PASS: no other source peer")
+    else:
+        print("FAIL: no other source peer | expected ValueError")
+
+    file_size = 10 * CHUNK_SIZE + CHUNK_SIZE // 2
+    piece_ids = get_piece_ids(file_size)
+    last_piece_size = file_size - piece_ids[-1] * CHUNK_SIZE
+
+    print_test("10.5 MiB file has 11 pieces", len(piece_ids), 11)
+    print_test("last piece is 0.5 MiB", last_piece_size, CHUNK_SIZE // 2)
 
