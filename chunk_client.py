@@ -16,6 +16,7 @@ from chunk_protocol import CHUNK_SIZE, ChunkAssembler
 
 MAX_PACKET_SIZE = 4096
 
+DEBUG_TEST = False #Change it to True if you want to see debug tests.
 
 # target side: the request to the DA
 
@@ -224,7 +225,6 @@ class ChunkReceiver:
             thread.join(timeout=1.0)
 
 
-DEBUG_TEST = False #Change it to True if you want to see debug tests.
 
 if DEBUG_TEST:
     def print_test(name, actual, expected):
