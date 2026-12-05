@@ -12,7 +12,7 @@ import socket
 import threading
 import time
 
-from chunk_protocol import ChunkAssembler
+from chunk_protocol import CHUNK_SIZE, ChunkAssembler
 
 MAX_PACKET_SIZE = 4096
 
@@ -65,6 +65,27 @@ def request_chunk(sock, da_address, peer_id, file_id, piece_id, source_peer_id, 
         if isinstance(answer, dict):
             return answer
 
+def get_piece_ids(file_size):
+    if isinstance(file_size, bool) or not isinstance(file_size, int) or file_size<0 :
+        raise ValueError("file_size must be a non-negative integer")
+    piece_count = (file_size + CHUNK_SIZE -1) // CHUNK_SIZE
+    if piece_count > 2**32:
+        raise ValueError("file has too many pieces for the current piece_id format")
+    return range(piece_count)
+
+def assign_pieces_to_peer(piece_ids, peers, target_peer_id):
+    source_peer_ids = list(dict.fromkeys(
+        peer["peer_id"]
+        for peer in peers
+        if peer["peer_id"] != target_peer_id
+    ))
+    piece_ids = list(piece_ids)
+    if piece_ids and not source_peer_ids:
+        raise ValueError("There's no any available peer holds this file.")
+    return {
+        piece_id: source_peer_ids[index % len(source_peer_ids)]
+        for index, piece_id in enumerate(piece_ids)
+    }
 
 # parallel receiving
 
@@ -146,3 +167,4 @@ class ChunkReceiver:
         self._stop.set()
         for thread in self._threads:
             thread.join(timeout=1.0)
+
