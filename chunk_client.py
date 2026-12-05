@@ -36,6 +36,10 @@ def build_chunk_request(peer_id, file_id, piece_id, source_peer_id):
     }
 
 def request_file_info(sock, da_address, file_id, timeout=3.0):
+    """
+    Requests file information from the DA over UDP.
+    Returns the response dict, or None if sending or receiving fails.
+    """
     message = {
         "action" : "FILE_INFO",
         "file_id" : file_id
@@ -93,6 +97,10 @@ def request_chunk(sock, da_address, peer_id, file_id, piece_id, source_peer_id, 
             return answer
 
 def get_piece_ids(file_size):
+    """
+    Returns the piece IDs needed to cover a file of the given size.
+    The final piece may be smaller than CHUNK_SIZE; an empty file has no pieces.
+    """
     if isinstance(file_size, bool) or not isinstance(file_size, int) or file_size<0 :
         raise ValueError("file_size must be a non-negative integer")
     piece_count = (file_size + CHUNK_SIZE -1) // CHUNK_SIZE
@@ -101,6 +109,10 @@ def get_piece_ids(file_size):
     return range(piece_count)
 
 def assign_pieces_to_peer(piece_ids, peers, target_peer_id):
+    """
+    Assigns each piece to a non-target peer in round-robin order.
+    Returns a dict mapping each piece_id to its source peer_id.
+    """
     source_peer_ids = list(dict.fromkeys(
         peer["peer_id"]
         for peer in peers
@@ -115,6 +127,10 @@ def assign_pieces_to_peer(piece_ids, peers, target_peer_id):
     }
 
 def prepare_download(sock, da_address, file_id, target_peer_id):
+    """
+    Gets file information from the DA and builds the piece-to-peer mapping.
+    Raises TimeoutError if the DA does not respond, or RuntimeError on failure.
+    """
     file_info = request_file_info(sock, da_address, file_id)
     if file_info is None:
         raise TimeoutError("No vaild FILE_INFO response from the DA")
@@ -212,6 +228,7 @@ DEBUG_TEST = False #Change it to True if you want to see debug tests.
 
 if DEBUG_TEST:
     def print_test(name, actual, expected):
+        """Prints whether an actual test value matches its expected value."""
         result = "PASS" if actual == expected else "FAIL"
         print(f"{result}: {name} | expected={expected}, actual={actual}")
 
