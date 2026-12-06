@@ -1,4 +1,5 @@
 import db_queries
+import json
 from chunk_protocol import CHUNK_SIZE
 
 
@@ -67,18 +68,26 @@ def handle_connect_request(request):
         if file_id not in already_held:
             db_queries.link_peer_to_file(peer_id, file_id)
             already_held.add(file_id)
-    if used_names:
-        """
-        This response means the user logged in/up successfully,
-        but one or more of the names of his files are already exists in the system,
-        signing operation went successfully, but some of the files dont uploaded to the system
-        and the user need's to change to each failured file it's name and it will upload (hopefully sucessfully,
-        based on his choice of name) at the next time he will log into the system.
-        """
-        return{
-            "status": "PARTIAL", "peer_id": peer_id, "failures_count": len(used_names), "failures" : used_names
+    file_list = [
+        {
+            "file_id": file_row["file_id"],
+            "file_name": file_row["file_name"],
         }
-    return {"status": "SUCCESS", "peer_id": peer_id}
+        for file_row in sorted(
+            db_queries.get_all_files(), key=lambda row: row["file_id"]
+        )
+    ]
+    response = {
+        "status": "PARTIAL" if used_names else "SUCCESS",
+        "peer_id": peer_id,
+        "files": file_list,
+    }
+
+    if used_names:
+        response["failures_count"] = len(used_names)
+        response["failures"] = used_names
+
+    return response
 
 
 def handle_file_info_request(request):
@@ -176,8 +185,15 @@ def handle_chunk_request(request, forward=None, get_destination=None):
     return {"status": "SUCCESS", "action": "CHUNK_REQUESTED",
             "piece_id": piece_id, "source_peer_id": source_id}
 
-        
-def handle_request(request, forward=None, get_destination=None):
+
+def get_destination(target_peer_id):
+    #gets peer id, retrieving from the db his ip and port and returning it.
+    peer = db_queries.get_peer_by_id(target_peer_id)
+    if peer is None:
+        return None
+    return peer["peer_ip"], peer["peer_port"]
+
+def handle_request(request, forward=None, get_destination=get_destination):
     """
     Routes a request dict to the right handler by its "action" field.
     forward / get_destination are only used by REQUEST_CHUNK (see handle_chunk_request).
@@ -191,6 +207,18 @@ def handle_request(request, forward=None, get_destination=None):
         return handle_chunk_request(request, forward, get_destination)
     return _error("Unknown action")
 
+def make_forward(server_socket):
+    def forward(source_peer_id, message):
+        peer = db_queries.get_peer_by_id(source_peer_id)
+        if peer is None:
+            return False
+        destination = (peer["peer_ip"], peer["peer_port"])
+        server_socket.sendto(
+            json.dumps(message).encode("utf-8"),
+            destination
+        )
+        return True
+    return forward
 
 # quick self test
 

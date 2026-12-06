@@ -43,12 +43,6 @@ def get_peer_by_id(peer_id):
     conn.close()
     return dict(row) if row else None
 
-def get_destination(target_peer_id):
-    peer = db_queries.get_peer_by_id(target_peer_id)
-    if peer is None:
-        return None
-    return peer["peer_ip"], peer["peer_port"]
-
 def get_all_peers():
     """
     Returns a list of all peers (as dicts).

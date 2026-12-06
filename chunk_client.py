@@ -11,6 +11,9 @@ import json
 import socket
 import threading
 import time
+import queue
+import hashlib
+
 
 from chunk_protocol import CHUNK_SIZE, ChunkAssembler
 
@@ -129,7 +132,8 @@ def assign_pieces_to_peer(piece_ids, peers, target_peer_id):
 
 def prepare_download(sock, da_address, file_id, target_peer_id):
     """
-    Gets file information from the DA and builds the piece-to-peer mapping.
+    Gets file information from the DA and assigns each piece to a source peer.
+    Returns a dict containing file_size, file_hash, and piece_sources.
     Raises TimeoutError if the DA does not respond, or RuntimeError on failure.
     """
     file_info = request_file_info(sock, da_address, file_id)
@@ -137,11 +141,63 @@ def prepare_download(sock, da_address, file_id, target_peer_id):
         raise TimeoutError("No vaild FILE_INFO response from the DA")
     if file_info.get("status") != "SUCCESS":
         raise RuntimeError(file_info.get("message", "FILE_INFO request filed"))
-    return assign_pieces_to_peer(
+    piece_sources = assign_pieces_to_peer(
         get_piece_ids(file_info["file_size"]),
         file_info["peers"],
         target_peer_id
     )
+
+    return {
+        "file_size": file_info["file_size"],
+        "file_hash": file_info["file_hash"],
+        "piece_sources": piece_sources,
+    }
+
+def make_on_chunk(output_file, file_size, next_request_queue):
+    """
+    Creates a callback that validates and writes completed chunks at their
+    file offsets, then queues the source peer for its next request.
+    """
+    write_lock = threading.Lock()
+
+    def on_chunk(peer_id, piece_id, data):
+        if isinstance(piece_id, bool) or not isinstance(piece_id, int) or piece_id < 0:
+            raise ValueError("piece_id must be a non-negative integer")
+        start_byte = piece_id * CHUNK_SIZE
+        if start_byte >= file_size:
+            raise ValueError("piece_id is beyond the end of the file")
+        expected_length = min(CHUNK_SIZE, file_size - start_byte)
+        if not isinstance(data, bytes) or len(data) != expected_length:
+            raise ValueError("chunk has unexpected size")
+        with write_lock:
+            output_file.seek(start_byte)
+            written = output_file.write(data)
+            if written != expected_length:
+                raise OSError("Could not write the complete chunk")
+            output_file.flush()
+
+        next_request_queue.put(peer_id)
+
+    return on_chunk
+
+def validate_file_hash(file_path, expected_hash):
+    if (
+        not isinstance(expected_hash, str)
+        or len(expected_hash) != 64
+        or any(char not in "0123456789abcdefABCDEF" for char in expected_hash)
+    ):
+        raise ValueError("expected_hash must be a SHA-256 hex digest")
+
+    digest = hashlib.sha256()
+    with open(file_path, "rb") as file:
+        while True:
+            block = file.read(1024 * 1024)
+            if not block:
+                break
+            digest.update(block)
+
+    return digest.hexdigest() == expected_hash.lower()
+
 
 # parallel receiving
 
