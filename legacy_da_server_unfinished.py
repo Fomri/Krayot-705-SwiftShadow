@@ -130,7 +130,9 @@ def handle_stun_message(message, address, endpoints):
     return [(_error("Unknown action"), address)]
 
 
-class StunServer:
+class StunServer: #Its wrong, ChatGPT told me that a mistake of my partner and this server
+    #is more like a DA server or match some parts of the DA but its definitely not a
+    #STUN server.
     """
     A UDP server that runs handle_stun_message on every packet it receives.
     Use port=0 to let the system choose a free port (the chosen one is in .port).

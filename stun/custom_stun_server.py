@@ -1,3 +1,5 @@
+#STUN server written by us, we dont have any free internet provider
+#for make him act like a real STUN server, saved for future
 import socket
 import struct
 

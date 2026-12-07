@@ -1,4 +1,4 @@
-import db_queries
+import legacy_db_queries
 import json
 from chunk_protocol import CHUNK_SIZE
 
@@ -39,7 +39,7 @@ def handle_connect_request(request):
 
     # reconnect check
     existing = None
-    for p in db_queries.get_all_peers():
+    for p in legacy_db_queries.get_all_peers():
         if p["peer_ip"] == peer_ip and p["peer_port"] == peer_port:
             existing = p
             break
@@ -47,26 +47,26 @@ def handle_connect_request(request):
     if existing:
         peer_id = existing["peer_id"]
     else:
-        peer_id = db_queries.add_peer(peer_ip, peer_port)
+        peer_id = legacy_db_queries.add_peer(peer_ip, peer_port)
 
-    already_held = {row["file_id"] for row in db_queries.get_files_held_by_peer(peer_id)}
+    already_held = {row["file_id"] for row in legacy_db_queries.get_files_held_by_peer(peer_id)}
 
     used_names = []
 
     for f in files:
         name, size, file_hash = f["file_name"], f["file_size"], f["file_hash"]
-        known_hash = db_queries.get_file_by_hash(file_hash)
+        known_hash = legacy_db_queries.get_file_by_hash(file_hash)
 
         if known_hash and name == known_hash["file_name"]:
             file_id = known_hash["file_id"]
-        elif db_queries.get_file_by_name(name):
+        elif legacy_db_queries.get_file_by_name(name):
             used_names.append(name)
             continue
         else:
-            file_id = db_queries.add_file(name, size, file_hash)
+            file_id = legacy_db_queries.add_file(name, size, file_hash)
 
         if file_id not in already_held:
-            db_queries.link_peer_to_file(peer_id, file_id)
+            legacy_db_queries.link_peer_to_file(peer_id, file_id)
             already_held.add(file_id)
     file_list = [
         {
@@ -74,7 +74,7 @@ def handle_connect_request(request):
             "file_name": file_row["file_name"],
         }
         for file_row in sorted(
-            db_queries.get_all_files(), key=lambda row: row["file_id"]
+            legacy_db_queries.get_all_files(), key=lambda row: row["file_id"]
         )
     ]
     response = {
@@ -98,11 +98,11 @@ def handle_file_info_request(request):
     if not _is_int(file_id) or file_id<=0:
         return _error("Missing or invalid file_id")
 
-    file_row = db_queries.get_file_by_id(file_id)
+    file_row = legacy_db_queries.get_file_by_id(file_id)
     if not file_row:
         return _error("File not found")
 
-    holders = db_queries.get_peers_holding_file(file_row["file_id"])
+    holders = legacy_db_queries.get_peers_holding_file(file_row["file_id"])
 
     return {
         "status": "SUCCESS",
@@ -143,12 +143,12 @@ def handle_chunk_request(request, forward=None, get_destination=None):
     if source_id == target_id:
         return _error("A peer cannot request a chunk from itself")
 
-    if not db_queries.get_peer_by_id(target_id):
+    if not legacy_db_queries.get_peer_by_id(target_id):
         return _error("Unknown peer_id")
-    file_row = db_queries.get_file_by_id(file_id)
+    file_row = legacy_db_queries.get_file_by_id(file_id)
     if not file_row:
         return _error("File not found")
-    holder_ids = {p["peer_id"] for p in db_queries.get_peers_holding_file(file_id)}
+    holder_ids = {p["peer_id"] for p in legacy_db_queries.get_peers_holding_file(file_id)}
     if source_id not in holder_ids:
         return _error(f"Peer {source_id} does not hold this file")
 
@@ -188,7 +188,7 @@ def handle_chunk_request(request, forward=None, get_destination=None):
 
 def get_destination(target_peer_id):
     #gets peer id, retrieving from the db his ip and port and returning it.
-    peer = db_queries.get_peer_by_id(target_peer_id)
+    peer = legacy_db_queries.get_peer_by_id(target_peer_id)
     if peer is None:
         return None
     return peer["peer_ip"], peer["peer_port"]
@@ -209,7 +209,7 @@ def handle_request(request, forward=None, get_destination=get_destination):
 
 def make_forward(server_socket):
     def forward(source_peer_id, message):
-        peer = db_queries.get_peer_by_id(source_peer_id)
+        peer = legacy_db_queries.get_peer_by_id(source_peer_id)
         if peer is None:
             return False
         destination = (peer["peer_ip"], peer["peer_port"])
@@ -267,6 +267,6 @@ if __name__ == "__main__":
     print(handle_request({"action": "FILE_INFO"}))
     print(handle_request({"action": "WHAT"}))
 
-    print("\nPeers table:", db_queries.get_all_peers())
+    print("\nPeers table:", legacy_db_queries.get_all_peers())
     print("Holders of file 1 (should be 2, no duplicates):",
-          len(db_queries.get_peers_holding_file(1)))
+          len(legacy_db_queries.get_peers_holding_file(1)))

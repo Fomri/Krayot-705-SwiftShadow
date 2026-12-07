@@ -6,7 +6,7 @@ import time
 from google_stun import (ATTR_XOR_MAPPED_ADDRESS, BINDING_REQUEST, BINDING_SUCCESS,
                          FAMILY_IPV4, MAGIC_COOKIE)
 from peer_client import PeerClient
-from stun_server import StunServer
+from legacy_da_server_unfinished import StunServer
 
 
 class SimulatedRouterSocket:
