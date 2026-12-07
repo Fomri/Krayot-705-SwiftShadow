@@ -24,7 +24,7 @@ PROTOCOL - every message is a JSON object:
                 "peer_ip": "...", "peer_port": ...}      (A's public address)
       The DA sends both messages at the same moment. Each side then starts
       sending packets to the other side's public address (see
-      hole_punch_client.py). Each outgoing packet opens a hole in the sender's
+      peer_client.py). Each outgoing packet opens a hole in the sender's
       router, so the packets of the other side can come in.
 
   DA -> Peer   {"status": "ERROR", "message": "..."}     (for any bad request)
@@ -37,7 +37,7 @@ FLOW:
      A side that receives a PUNCH answers with PUNCH_ACK.
   5. A side that receives PUNCH_ACK knows the path works in both directions.
   6. To keep the hole open, a peer sends a small KEEPALIVE packet to the other
-     side from time to time (HolePunchClient.start_keepalive).
+     side from time to time (PeerClient.start_keepalive).
 
 IMPORTANT: a peer must use the SAME UDP socket for Google STUN and for the other
 peer, because the router gives a different public port to each new socket.

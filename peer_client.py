@@ -34,7 +34,7 @@ KEEPALIVE_INTERVAL = 20.0   # seconds between keep-alive packets
 MAX_PACKET_SIZE = 4096
 
 
-class HolePunchClient:
+class PeerClient:
     def __init__(self, peer_id, da_address, host="0.0.0.0", local_port=0):
         self.peer_id = peer_id
         self.da_address = da_address

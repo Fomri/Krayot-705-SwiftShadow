@@ -5,7 +5,7 @@ import time
 
 from google_stun import (ATTR_XOR_MAPPED_ADDRESS, BINDING_REQUEST, BINDING_SUCCESS,
                          FAMILY_IPV4, MAGIC_COOKIE)
-from hole_punch_client import HolePunchClient
+from peer_client import PeerClient
 from stun_server import StunServer
 
 
@@ -86,7 +86,7 @@ def make_peer(peer_id, da_address, stun_address):
     """A peer behind its own simulated router, registered at the DA."""
     router = SimulatedRouterSocket()
     router.bind(("127.0.0.1", 0))
-    client = HolePunchClient(peer_id, da_address)
+    client = PeerClient(peer_id, da_address)
     client.sock.close()         # the client made its own socket, use the router socket instead
     client.sock = router
     if client.register(stun_servers=[stun_address]) is None:
