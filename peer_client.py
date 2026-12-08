@@ -25,8 +25,13 @@ import json
 import socket
 import threading
 import time
+import websocket
 
+from chunk_source import handle_send_chunk
+from da_websocket import DAProtocolError, DAWebSocketClient
 from google_stun import GOOGLE_STUN_SERVERS, discover_public_address
+
+DA_URL = "wss://swiftshadow-da.fomri2009.workers.dev/ws"
 
 PUNCH_INTERVAL = 0.5        # seconds between punch packets
 LINGER_SECONDS = 1.0        # keep answering after success, see _punch
@@ -35,16 +40,27 @@ MAX_PACKET_SIZE = 4096
 
 
 class PeerClient:
-    def __init__(self, peer_id, da_address, host="0.0.0.0", local_port=0):
+    def __init__(
+        self,
+        peer_id=None,
+        da_url=DA_URL,
+        host="0.0.0.0",
+        local_port=0,
+        files=None,
+    ):
         self.peer_id = peer_id
-        self.da_address = da_address
+        self.da_url = da_url
+        self.files = list(files) if files is not None else []
+        self.da = None
         self.last_error = None
         self.public_address = None
+        self.file_catalog = []
 
-        # ONE socket for Google STUN, the DA and the other peer.
-        # See the note in stun_server.py.
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.bind((host, local_port))
+
+        self._chunk_stop = None
+        self._chunk_thread = None
 
 
     def _send(self, message, address):
@@ -80,72 +96,156 @@ class PeerClient:
                 return message, address
 
 
-    def register(self, timeout=3.0, attempts=3, stun_servers=None):
-        """
-        1. Asks Google STUN (or the given servers) for our public address.
-        2. Reports it to the DA with STUN_REGISTER.
-        Returns our public (ip, port), or None (see last_error).
-        Can be called again to refresh the address.
-        """
+    def _close_da(self):
+        da, self.da = self.da, None
+        if da is not None:
+            da.close()
+
+    def register(self, timeout=5.0, stun_servers=None, files=None):
         self.last_error = None
-        address = discover_public_address(self.sock, stun_servers or GOOGLE_STUN_SERVERS)
+        self.public_address = None
+        self._close_da()
+
+        address = discover_public_address(
+            self.sock,
+            stun_servers or GOOGLE_STUN_SERVERS,
+        )
         if address is None:
             self.last_error = "Could not discover the public address with STUN"
             return None
 
-        request = {"action": "STUN_REGISTER", "peer_id": self.peer_id,
-                   "public_ip": address[0], "public_port": address[1]}
-        # UDP packets can get lost, so it tries several times
-        for _ in range(attempts):
-            self._send(request, self.da_address)
-            deadline = time.monotonic() + timeout
-            while True:
-                message, sender = self._receive_message(deadline)
-                if message is None:
-                    break           # timeout, try again
-                if sender != self.da_address or message.get("action") != "STUN_REGISTER":
-                    continue
-                if message.get("status") == "SUCCESS":
-                    self.public_address = (message["public_ip"], message["public_port"])
-                    return self.public_address
-                self.last_error = message.get("message", "Registration failed")
-                return None
-        self.last_error = "The DA did not answer"
-        return None
+        file_list = self.files if files is None else files
+        if not isinstance(file_list, list):
+            raise TypeError("files must be a list")
+
+        request = {
+            "action": "CONNECT",
+            "public_ip": address[0],
+            "public_port": address[1],
+            "files": file_list,
+        }
+        if self.peer_id is not None:
+            request["peer_id"] = self.peer_id
+
+        try:
+            self.da = DAWebSocketClient(self.da_url)
+            self.da.send(request)
+            response = self.da.receive(
+                timeout=timeout,
+                actions={"CONNECT", "ERROR"},
+            )
+        except (
+            websocket.WebSocketException,
+            OSError,
+            DAProtocolError,
+        ) as error:
+            self.last_error = f"DA WebSocket failed: {error}"
+            self._close_da()
+            return None
+
+        if response is None:
+            self.last_error = "The DA did not answer CONNECT"
+            self._close_da()
+            return None
+
+        if response.get("action") != "CONNECT":
+            self.last_error = response.get(
+                "message",
+                f"Unexpected DA response: {response.get('action')}",
+            )
+            self._close_da()
+            return None
+
+        if response.get("status") not in ("SUCCESS", "PARTIAL"):
+            self.last_error = "The DA rejected CONNECT"
+            self._close_da()
+            return None
+
+        peer_id = response.get("peer_id")
+        if isinstance(peer_id, bool) or not isinstance(peer_id, int) or peer_id <= 0:
+            self.last_error = "The DA returned an invalid peer_id"
+            self._close_da()
+            return None
+
+        catalog = response.get("files")
+        if not isinstance(catalog, list):
+            self.last_error = "The DA returned an invalid file catalog"
+            self._close_da()
+            return None
+
+        self.peer_id = peer_id
+        self.public_address = address
+        self.file_catalog = catalog
+        return address
 
     def request_punch(self, target_peer_id, timeout=10.0):
-        """
-        Asks the DA to connect us with target_peer_id and punches the hole.
-        Returns the target's public address, or None.
-        """
         self.last_error = None
-        self._send({"action": "PUNCH_REQUEST", "peer_id": self.peer_id,
-                    "target_peer_id": target_peer_id}, self.da_address)
+
+        if self.da is None or self.peer_id is None:
+            self.last_error = "Connect to the DA before requesting a punch"
+            return None
+
+        try:
+            self.da.send({
+                "action": "PUNCH_REQUEST",
+                "peer_id": self.peer_id,
+                "target_peer_id": target_peer_id,
+            })
+        except (websocket.WebSocketException, OSError) as error:
+            self.last_error = f"Could not send PUNCH_REQUEST: {error}"
+            return None
+
         return self.wait_for_punch(timeout)
 
     def wait_for_punch(self, timeout=10.0):
-        """
-        Waits for PUNCH_START from the DA and then punches the hole.
-        Used by the side that did not send the request, and by request_punch.
-        Returns the other peer's public address, or None.
-        """
+        if self.da is None:
+            self.last_error = "Connect to the DA before waiting for a punch"
+            return None
+
         deadline = time.monotonic() + timeout
+
         while True:
-            message, address = self._receive_message(deadline)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                self.last_error = self.last_error or "Timed out waiting for PUNCH_START"
+                return None
+
+            try:
+                message = self.da.receive(
+                    timeout=remaining,
+                    actions={"PUNCH_START", "ERROR"},
+                )
+            except (websocket.WebSocketException, OSError, DAProtocolError) as error:
+                self.last_error = f"DA WebSocket receive failed: {error}"
+                return None
+
             if message is None:
                 self.last_error = self.last_error or "Timed out waiting for PUNCH_START"
                 return None
-            if address != self.da_address:
-                continue        # an early punch packet of the other peer, it will repeat
-            if message.get("status") == "ERROR":
-                self.last_error = message.get("message", "Error from the DA")
+
+            if message.get("action") == "ERROR":
+                self.last_error = message.get("message", "The DA returned an error")
                 return None
-            if message.get("action") == "PUNCH_START":
-                ip, port = message.get("peer_ip"), message.get("peer_port")
-                if not isinstance(ip, str) or not isinstance(port, int):
-                    self.last_error = "Invalid PUNCH_START from the DA"
-                    return None
-                return self._punch((ip, port), deadline)
+
+            if message.get("action") != "PUNCH_START":
+                self.last_error = (
+                    "Unexpected DA response while waiting for PUNCH_START: "
+                    f"{message.get('action')}"
+                )
+                return None
+
+            ip = message.get("peer_ip")
+            port = message.get("peer_port")
+            if (
+                not isinstance(ip, str)
+                or isinstance(port, bool)
+                or not isinstance(port, int)
+                or not 1 <= port <= 65535
+            ):
+                self.last_error = "Invalid PUNCH_START from the DA"
+                return None
+
+            return self._punch((ip, port), deadline)
 
 
     def _punch(self, peer_address, deadline):
@@ -234,4 +334,71 @@ class PeerClient:
         return stop
 
     def close(self):
-        self.sock.close()
+        try:
+            self.stop_chunk_service()
+        finally:
+            try:
+                self._close_da()
+            finally:
+                self.sock.close()
+
+    def start_chunk_service(self, file_names_by_id, files_dir):
+        if self.da is None:
+            raise ConnectionError("Connect to the DA before serving chunks")
+
+        if self._chunk_thread is not None and self._chunk_thread.is_alive():
+            raise RuntimeError("Chunk service is already running")
+
+        self.last_error = None
+        self._chunk_stop = threading.Event()
+        self._chunk_thread = threading.Thread(
+            target=self._serve_chunk_requests,
+            args=(dict(file_names_by_id), files_dir, self._chunk_stop),
+            daemon=True,
+        )
+        self._chunk_thread.start()
+
+    def _serve_chunk_requests(self, file_names_by_id, files_dir, stop):
+        while not stop.is_set():
+            try:
+                request = self.da.receive(
+                    timeout=0.25,
+                    actions={"SEND_CHUNK"},
+                )
+            except (OSError, DAProtocolError) as error:
+                if not stop.is_set():
+                    self.last_error = f"DA chunk listener failed: {error}"
+                    print(self.last_error, flush=True)
+                return
+
+            if request is None:
+                continue
+
+            print("Received SEND_CHUNK:", request, flush=True)
+
+            try:
+                bytes_sent = handle_send_chunk(
+                    self.sock,
+                    request,
+                    file_names_by_id,
+                    files_dir,
+                )
+            except (KeyError, ValueError, OSError) as error:
+                self.last_error = f"Could not serve requested chunk: {error}"
+                print(self.last_error, flush=True)
+                continue
+
+            print(f"Sent {bytes_sent} UDP bytes", flush=True)
+
+    def stop_chunk_service(self, timeout=1.0):
+        if self._chunk_stop is None or self._chunk_thread is None:
+            return
+
+        self._chunk_stop.set()
+        self._chunk_thread.join(timeout=timeout)
+
+        if self._chunk_thread.is_alive():
+            raise TimeoutError("Chunk service did not stop in time")
+
+        self._chunk_stop = None
+        self._chunk_thread = None

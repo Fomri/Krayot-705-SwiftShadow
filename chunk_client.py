@@ -23,82 +23,48 @@ DEBUG_TEST = False #Change it to True if you want to see debug tests.
 
 # target side: the request to the DA
 
-def build_chunk_request(peer_id, file_id, piece_id, source_peer_id):
-    """
-    The message the target sends to the DA:
-      peer_id - me (the target)
-      file_id - the file I download
-      piece_id - the request number = the number of the 1 MB piece
-      source_peer_id - the peer I ask to send this piece
-    """
+def build_chunk_request(file_id, piece_id, source_peer_id):
     return {
         "action": "REQUEST_CHUNK",
-        "peer_id": peer_id,
         "file_id": file_id,
         "piece_id": piece_id,
         "source_peer_id": source_peer_id,
     }
 
-def request_file_info(sock, da_address, file_id, timeout=3.0):
-    """
-    Requests file information from the DA over UDP.
-    Returns the response dict, or None if sending or receiving fails.
-    """
+
+def request_file_info(da_client, file_id, timeout=3.0):
     message = {
-        "action" : "FILE_INFO",
-        "file_id" : file_id
+        "action": "FILE_INFO",
+        "file_id": file_id,
     }
 
-    try:
-        sock.sendto(json.dumps(message).encode(), da_address)
-    except OSError:
-        return None
+    return da_client.request(
+        message,
+        timeout=timeout,
+        actions={"FILE_INFO", "ERROR"},
+        predicate=lambda response: response.get("file_id") == file_id,
+    )
 
-    deadline = time.monotonic() + timeout
-    while True:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return None
-        sock.settimeout(remaining)
-        try:
-            data = sock.recv(MAX_PACKET_SIZE)
-        except (socket.timeout, OSError):
-            return None
-        try:
-            answer = json.loads(data.decode())
-        except (UnicodeDecodeError, ValueError):
-            continue
-        if isinstance(answer, dict):
-            return answer
 
-def request_chunk(sock, da_address, peer_id, file_id, piece_id, source_peer_id, timeout=3.0):
-    """
-    Sends the request to the DA over a UDP socket and waits for the DA's answer.
-    Returns the answer (dict), or None if no valid answer arrived in time.
-    Use a separate socket for the DA, not one of the sockets of ChunkReceiver.
-    """
-    message = build_chunk_request(peer_id, file_id, piece_id, source_peer_id)
-    try:
-        sock.sendto(json.dumps(message).encode(), da_address)
-    except OSError:
-        return None
+def request_chunk(
+    da_client,
+    file_id,
+    piece_id,
+    source_peer_id,
+    timeout=3.0,
+):
+    message = build_chunk_request(file_id, piece_id, source_peer_id)
 
-    deadline = time.monotonic() + timeout
-    while True:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return None
-        sock.settimeout(remaining)
-        try:
-            data = sock.recv(MAX_PACKET_SIZE)
-        except (socket.timeout, OSError):
-            return None
-        try:
-            answer = json.loads(data.decode())
-        except (UnicodeDecodeError, ValueError):
-            continue
-        if isinstance(answer, dict):
-            return answer
+    return da_client.request(
+        message,
+        timeout=timeout,
+        actions={"CHUNK_REQUESTED", "ERROR"},
+        predicate=lambda response: (
+            response.get("piece_id") == piece_id
+            and response.get("source_peer_id") == source_peer_id
+        ),
+    )
+
 
 def get_piece_ids(file_size):
     """
@@ -130,21 +96,21 @@ def assign_pieces_to_peer(piece_ids, peers, target_peer_id):
         for index, piece_id in enumerate(piece_ids)
     }
 
-def prepare_download(sock, da_address, file_id, target_peer_id):
-    """
-    Gets file information from the DA and assigns each piece to a source peer.
-    Returns a dict containing file_size, file_hash, and piece_sources.
-    Raises TimeoutError if the DA does not respond, or RuntimeError on failure.
-    """
-    file_info = request_file_info(sock, da_address, file_id)
+def prepare_download(da_client, file_id, target_peer_id):
+    file_info = request_file_info(da_client, file_id)
+
     if file_info is None:
-        raise TimeoutError("No vaild FILE_INFO response from the DA")
+        raise TimeoutError("No valid FILE_INFO response from the DA")
+
     if file_info.get("status") != "SUCCESS":
-        raise RuntimeError(file_info.get("message", "FILE_INFO request filed"))
+        raise RuntimeError(
+            file_info.get("message", "FILE_INFO request failed")
+        )
+
     piece_sources = assign_pieces_to_peer(
         get_piece_ids(file_info["file_size"]),
         file_info["peers"],
-        target_peer_id
+        target_peer_id,
     )
 
     return {
