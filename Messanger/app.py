@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
     QInputDialog,
 )
 
-from network import MessengerNetwork
+from .network import MessengerNetwork
 
 
 STYLE = """

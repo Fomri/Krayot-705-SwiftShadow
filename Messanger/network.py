@@ -119,7 +119,7 @@ class MessengerNetwork(threading.Thread):
 
     @staticmethod
     def _create_logger(peer_id):
-        from peer_logger import create_peer_logger
+        from .peer_logger import create_peer_logger
 
         return create_peer_logger(peer_id)
 
