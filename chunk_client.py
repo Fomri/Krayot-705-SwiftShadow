@@ -7,13 +7,12 @@ tells the DA whom to ask, and the piece_id inside the chunk tells us which
 request was answered.
 """
 
+import hashlib
 import json
+import queue
 import socket
 import threading
 import time
-import queue
-import hashlib
-
 
 from chunk_protocol import CHUNK_SIZE, ChunkAssembler
 
@@ -71,12 +70,15 @@ def get_piece_ids(file_size):
     Returns the piece IDs needed to cover a file of the given size.
     The final piece may be smaller than CHUNK_SIZE; an empty file has no pieces.
     """
-    if isinstance(file_size, bool) or not isinstance(file_size, int) or file_size<0 :
+    if isinstance(file_size, bool) or not isinstance(file_size, int) or file_size < 0:
         raise ValueError("file_size must be a non-negative integer")
-    piece_count = (file_size + CHUNK_SIZE -1) // CHUNK_SIZE
+
+    piece_count = (file_size + CHUNK_SIZE - 1) // CHUNK_SIZE
     if piece_count > 2**32:
         raise ValueError("file has too many pieces for the current piece_id format")
+
     return range(piece_count)
+
 
 def assign_pieces_to_peer(piece_ids, peers, target_peer_id):
     """
@@ -89,12 +91,15 @@ def assign_pieces_to_peer(piece_ids, peers, target_peer_id):
         if peer["peer_id"] != target_peer_id
     ))
     piece_ids = list(piece_ids)
+
     if piece_ids and not source_peer_ids:
         raise ValueError("There's no any available peer holds this file.")
+
     return {
         piece_id: source_peer_ids[index % len(source_peer_ids)]
         for index, piece_id in enumerate(piece_ids)
     }
+
 
 def prepare_download(da_client, file_id, target_peer_id):
     file_info = request_file_info(da_client, file_id)
@@ -119,6 +124,7 @@ def prepare_download(da_client, file_id, target_peer_id):
         "piece_sources": piece_sources,
     }
 
+
 def make_on_chunk(output_file, file_size, next_request_queue):
     """
     Creates a callback that validates and writes completed chunks at their
@@ -127,14 +133,21 @@ def make_on_chunk(output_file, file_size, next_request_queue):
     write_lock = threading.Lock()
 
     def on_chunk(peer_id, piece_id, data):
-        if isinstance(piece_id, bool) or not isinstance(piece_id, int) or piece_id < 0:
+        if (
+            isinstance(piece_id, bool)
+            or not isinstance(piece_id, int)
+            or piece_id < 0
+        ):
             raise ValueError("piece_id must be a non-negative integer")
+
         start_byte = piece_id * CHUNK_SIZE
         if start_byte >= file_size:
             raise ValueError("piece_id is beyond the end of the file")
+
         expected_length = min(CHUNK_SIZE, file_size - start_byte)
         if not isinstance(data, bytes) or len(data) != expected_length:
             raise ValueError("chunk has unexpected size")
+
         with write_lock:
             output_file.seek(start_byte)
             written = output_file.write(data)
@@ -145,6 +158,7 @@ def make_on_chunk(output_file, file_size, next_request_queue):
         next_request_queue.put(peer_id)
 
     return on_chunk
+
 
 def validate_file_hash(file_path, expected_hash):
     if (
@@ -169,83 +183,187 @@ def validate_file_hash(file_path, expected_hash):
 
 class ChunkReceiver:
     def __init__(self, on_chunk=None):
-        """
-        on_chunk(peer_id, piece_id, data) is called from the thread of the
-        socket that received the last fragment.
-        In the final Peer it will be the func that saves the chunks and asks
-        the same peer for the next one.
-        """
         self._on_chunk = on_chunk
         self._stop = threading.Event()
         self._lock = threading.Lock()
-        self._threads = []
-        self.chunks = {} # piece_id -> bytes (completed chunks)
-        self.source_of = {} # piece_id -> peer_id that delivered it
+        self._socket = None
+        self._thread = None
+        self._source_by_address = {}
+        self._assemblers = {}
+        self._unfiltered_peer_id = None
+        self._excluded_sources = set()
+        self.chunks = {}
+        self.source_of = {}
+        self.error = None
 
     def add_source(self, peer_id, sock, expected_address=None):
+        self._register_sources(
+            sock,
+            {peer_id: expected_address},
+        )
+
+    def add_sources(self, sock, source_addresses):
         """
-        Starts receiving from one peer on 'sock'.
-        expected_address - (ip, port) of that peer: packets from anyone else are
-        ignored. The socket stays owned by the caller (the receiver never closes it).
+        Register all source peers on one shared UDP socket.
+
+        source_addresses maps peer_id to its expected (ip, port).
         """
+        if not isinstance(source_addresses, dict) or not source_addresses:
+            raise ValueError("source_addresses must be a non-empty dict")
+
+        self._register_sources(sock, source_addresses)
+
+    def _register_sources(self, sock, sources):
+        if sock is None:
+            raise ValueError("UDP socket is required")
+
+        with self._lock:
+            if self._socket is not None and self._socket is not sock:
+                raise ValueError(
+                    "All sources must use the same UDP socket"
+                )
+
+            existing_peers = set(self._assemblers)
+            new_peers = existing_peers | set(sources)
+
+            unfiltered = [
+                peer_id
+                for peer_id, address in sources.items()
+                if address is None
+            ]
+
+            if unfiltered and len(new_peers) > 1:
+                raise ValueError(
+                    "An expected address is required when receiving "
+                    "from multiple peers"
+                )
+
+            for peer_id, address in sources.items():
+                if address is not None:
+                    if (
+                        not isinstance(address, tuple)
+                        or len(address) != 2
+                        or not isinstance(address[0], str)
+                        or isinstance(address[1], bool)
+                        or not isinstance(address[1], int)
+                        or not 1 <= address[1] <= 65535
+                    ):
+                        raise ValueError(
+                            f"Invalid UDP address for peer {peer_id}"
+                        )
+
+                    existing_peer = self._source_by_address.get(address)
+                    if (
+                        existing_peer is not None
+                        and existing_peer != peer_id
+                    ):
+                        raise ValueError(
+                            "Two peers cannot share the same source address"
+                        )
+
+                    self._source_by_address[address] = peer_id
+                else:
+                    self._unfiltered_peer_id = peer_id
+
+                self._assemblers.setdefault(peer_id, ChunkAssembler())
+
+            self._socket = sock
+            start_thread = self._thread is None
+
+            if start_thread:
+                self._thread = threading.Thread(
+                    target=self._listen,
+                    daemon=True,
+                )
+                thread = self._thread
+
         try:
-            # a chunk arrives as ~900 packets in a burst, so ask for a big buffer
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4 * 1024 * 1024)
+            sock.setsockopt(
+                socket.SOL_SOCKET,
+                socket.SO_RCVBUF,
+                4 * 1024 * 1024,
+            )
         except OSError:
             pass
-        assembler = ChunkAssembler()
-        thread = threading.Thread(
-            target=self._listen, args=(peer_id, sock, expected_address, assembler), daemon=True)
-        self._threads.append(thread)
-        thread.start()
 
-    def _listen(self, peer_id, sock, expected_address, assembler):
+        if start_thread:
+            thread.start()
+
+    def _listen(self):
         while not self._stop.is_set():
-            sock.settimeout(0.2) # wake up often, to notice stop()
             try:
-                packet, sender = sock.recvfrom(MAX_PACKET_SIZE)
+                self._socket.settimeout(0.2)
+                packet, sender = self._socket.recvfrom(MAX_PACKET_SIZE)
             except socket.timeout:
                 continue
             except ConnectionResetError:
                 continue
             except OSError:
-                return # the socket was closed
-            if expected_address is not None and sender != expected_address:
-                continue
-
-            done = assembler.add_packet(packet) # KEEPALIVE for example, returns None
-            if done is None:
-                continue
-            piece_id, data = done
+                return
 
             with self._lock:
+                peer_id = self._source_by_address.get(
+                    sender,
+                    self._unfiltered_peer_id,
+                )
+
+                if (
+                    peer_id is None
+                    or peer_id in self._excluded_sources
+                ):
+                    continue
+
+                assembler = self._assemblers.get(peer_id)
+                if assembler is None:
+                    continue
+
+                completed = assembler.add_packet(packet)
+                if completed is None:
+                    continue
+
+                piece_id, data = completed
                 if piece_id in self.chunks:
-                    continue # a second copy of a finished piece
-                self.chunks[piece_id] = data
-                self.source_of[piece_id] = peer_id
+                    continue
 
             if self._on_chunk is not None:
                 try:
                     self._on_chunk(peer_id, piece_id, data)
-                except Exception as e: # a bug in the callback must not kill the thread
-                    print(f"on_chunk failed for piece {piece_id}: {e}")
+                except Exception as error:
+                    with self._lock:
+                        self.error = error
+                    print(
+                        f"on_chunk failed for piece {piece_id}: {error}",
+                        flush=True,
+                    )
+                    continue
+
+            with self._lock:
+                self.chunks[piece_id] = data
+                self.source_of[piece_id] = peer_id
 
     def wait_for(self, piece_ids, timeout=30.0):
-        """True when all piece_ids arrived, False if the timeout ended first."""
         wanted = set(piece_ids)
         deadline = time.monotonic() + timeout
+
         while time.monotonic() < deadline:
             with self._lock:
-                if wanted <= self.chunks.keys(): # checking if "wanted"  are in "chunks"
+                if wanted <= self.chunks.keys():
                     return True
             time.sleep(0.01)
+
         return False
 
     def stop(self):
         self._stop.set()
-        for thread in self._threads:
-            thread.join(timeout=1.0)
+        if (
+            self._thread is not None
+            and self._thread is not threading.current_thread()
+        ):
+            self._thread.join()
 
+    def exclude_source(self, peer_id):
+        with self._lock:
+            self._excluded_sources.add(peer_id)
 
 
 if DEBUG_TEST:
@@ -290,4 +408,3 @@ if DEBUG_TEST:
 
     print_test("10.5 MiB file has 11 pieces", len(piece_ids), 11)
     print_test("last piece is 0.5 MiB", last_piece_size, CHUNK_SIZE // 2)
-
