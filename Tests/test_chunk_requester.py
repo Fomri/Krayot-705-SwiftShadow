@@ -289,6 +289,90 @@ class ChunkRequesterTest(unittest.TestCase):
             receiving_socket.close()
             sending_socket.close()
 
+    def test_piece_is_not_completed_until_callback_finishes(self):
+        receiving_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        receiving_socket.bind(("127.0.0.1", 0))
+
+        sending_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sending_socket.bind(("127.0.0.1", 0))
+
+        callback_started = threading.Event()
+        allow_callback_to_finish = threading.Event()
+
+        def slow_callback(peer_id, piece_id, data):
+            callback_started.set()
+            allow_callback_to_finish.wait(timeout=2)
+
+        receiver = ChunkReceiver(on_chunk=slow_callback)
+
+        try:
+            receiver.add_source(
+                41,
+                receiving_socket,
+                expected_address=sending_socket.getsockname(),
+            )
+
+            sending_socket.sendto(
+                split_chunk(0, b"local test piece")[0],
+                receiving_socket.getsockname(),
+            )
+
+            self.assertTrue(callback_started.wait(timeout=2))
+
+            with receiver._lock:
+                self.assertNotIn(0, receiver.chunks)
+
+            allow_callback_to_finish.set()
+
+            self.assertTrue(receiver.wait_for([0], timeout=2))
+            self.assertEqual(receiver.chunks[0], b"local test piece")
+        finally:
+            allow_callback_to_finish.set()
+            receiver.stop()
+            receiving_socket.close()
+            sending_socket.close()
+
+    def test_shared_socket_routes_packets_from_multiple_sources(self):
+        receiving_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        receiving_socket.bind(("127.0.0.1", 0))
+
+        first_sender = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        first_sender.bind(("127.0.0.1", 0))
+
+        second_sender = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        second_sender.bind(("127.0.0.1", 0))
+
+        receiver = ChunkReceiver()
+
+        try:
+            receiver.add_sources(
+                receiving_socket,
+                {
+                    11: first_sender.getsockname(),
+                    22: second_sender.getsockname(),
+                },
+            )
+
+            first_sender.sendto(
+                split_chunk(0, b"piece from peer 11")[0],
+                receiving_socket.getsockname(),
+            )
+            second_sender.sendto(
+                split_chunk(1, b"piece from peer 22")[0],
+                receiving_socket.getsockname(),
+            )
+
+            self.assertTrue(receiver.wait_for([0, 1], timeout=2))
+            self.assertEqual(receiver.chunks[0], b"piece from peer 11")
+            self.assertEqual(receiver.chunks[1], b"piece from peer 22")
+            self.assertEqual(receiver.source_of[0], 11)
+            self.assertEqual(receiver.source_of[1], 22)
+        finally:
+            receiver.stop()
+            receiving_socket.close()
+            first_sender.close()
+            second_sender.close()
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -62,6 +62,10 @@ class PeerClient:
         self._chunk_stop = None
         self._chunk_thread = None
 
+        self.registration_status = None
+        self.registration_failures = []
+        self.registration_failures_count = 0
+
 
     def _send(self, message, address):
         try:
@@ -101,7 +105,10 @@ class PeerClient:
         if da is not None:
             da.close()
 
-    def register(self, timeout=5.0, stun_servers=None, files=None):
+    def register(self, timeout=10.0, stun_servers=None, files=None):
+        self.registration_status = None
+        self.registration_failures = []
+        self.registration_failures_count = 0
         self.last_error = None
         self.public_address = None
         self._close_da()
@@ -173,9 +180,37 @@ class PeerClient:
             self._close_da()
             return None
 
+        failures = response.get("failures", [])
+        if (
+            not isinstance(failures, list)
+            or any(not isinstance(name, str) or not name for name in failures)
+        ):
+            self.last_error = "The DA returned an invalid failures list"
+            self._close_da()
+            return None
+
+        failure_count = response.get("failures_count", len(failures))
+        if (
+            isinstance(failure_count, bool)
+            or not isinstance(failure_count, int)
+            or failure_count < 0
+            or failure_count != len(failures)
+        ):
+            self.last_error = "The DA returned an invalid failures_count"
+            self._close_da()
+            return None
+
+        if response["status"] == "PARTIAL" and failure_count == 0:
+            self.last_error = "The DA returned PARTIAL without any failed files"
+            self._close_da()
+            return None
+
         self.peer_id = peer_id
         self.public_address = address
         self.file_catalog = catalog
+        self.registration_status = response["status"]
+        self.registration_failures = failures
+        self.registration_failures_count = failure_count
         return address
 
     def request_punch(self, target_peer_id, timeout=10.0):

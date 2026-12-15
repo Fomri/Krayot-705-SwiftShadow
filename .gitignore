@@ -1,7 +1,13 @@
 .DS_Store
 SwiftShadow-Server.db
 Messanger/logs/
-Messanger/logs/
 /__pycache__
 Messanger/__pycache__/
 Tests/__pycache__
+/.demo_peer_config.lock
+/demo_peer_A.log
+Files/
+Tests/Peer A Files
+Tests/Peer B Files
+Tests/Peer C Files
+Logs/
