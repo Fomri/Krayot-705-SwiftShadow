@@ -1041,6 +1041,12 @@ class FileSharingWindow(QMainWindow):
         event.accept()
 
 
+import download
+from chunk_client_demo import ChunkReceiver as DiagnosticChunkReceiver
+
+download.ChunkReceiver = DiagnosticChunkReceiver
+
+
 def main():
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
