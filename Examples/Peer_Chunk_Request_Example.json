@@ -1,0 +1,22 @@
+{
+  "action": "ALLOCATE_CHUNKS",
+  "file_name": "project_demo.txt",
+  "file_hash" : "5d836371c26b2b245a4a582315d0b90c74fbbf534e626e85718dfd38d0113f0a",
+  "allocations": [
+    {
+      "peer_id": 1,
+      "start_byte": 0,
+      "end_byte": 4
+    },
+    {
+      "peer_id": 2,
+      "start_byte": 5,
+      "end_byte": 7
+    },
+    {
+      "peer_id": 4,
+      "start_byte": 8,
+      "end_byte": 9
+    }
+  ]
+}
