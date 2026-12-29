@@ -9,7 +9,7 @@ Python 3 and the dependencies listed in `Messanger/requirements.txt` are require
 From the project root:
 
 ```powershell
-py -m pip install -r Messanger\requirements.txt
+py -m pip install -r demo_requirements.txt
 py file_sharing_demo.py
 ```
 
@@ -18,7 +18,7 @@ py file_sharing_demo.py
 From the project root:
 
 ```bash
-python3 -m pip install -r Messanger/requirements.txt
+python3 -m pip install -r demo_requirements.txt
 python3 file_sharing_demo.py
 ```
 
@@ -27,11 +27,12 @@ python3 file_sharing_demo.py
 From the project root:
 
 ```bash
-python3 -m pip install -r Messanger/requirements.txt
+python3 -m pip install -r demo_requirements.txt
 python3 file_sharing_demo.py
 ```
 
 ## Using the demo
+
 
 1. Choose **Log in** and enter an existing Peer ID, or choose **Register as a new peer**.
 2. Keep the app open while connected to the DA.
